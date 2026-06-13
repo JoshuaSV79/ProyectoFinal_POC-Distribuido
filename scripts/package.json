@@ -1,0 +1,14 @@
+{
+  "name": "poc-kafka-producer-consumer",
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "producer": "node producer.js",
+    "consumer": "node consumer.js"
+  },
+  "dependencies": {
+    "@aws-sdk/client-s3": "^3.600.0",
+    "@faker-js/faker": "^8.4.1",
+    "kafkajs": "^2.2.4"
+  }
+}

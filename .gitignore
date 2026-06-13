@@ -1,0 +1,5 @@
+# Ignorar archivos binarios grandes
+*.jar
+*.zip
+*.tar
+*.exe

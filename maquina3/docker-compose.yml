@@ -1,0 +1,90 @@
+# ============================================================
+#  MÁQUINA 3 — IP: 192.168.1.53
+#  Kafka broker + controller (KRaft) — Node ID: 3
+#  Spark Worker 2
+# ============================================================
+name: poc-distribuido-m3
+
+networks:
+  kafka-net:
+    driver: bridge
+
+volumes:
+  kafka3-data:
+
+services:
+
+  # ----------------------------------------------------------
+  # KAFKA NODE 3  (broker + controller, modo KRaft)
+  # Mismo CLUSTER_ID que los demás nodos — NUNCA cambiarlo
+  # ----------------------------------------------------------
+  kafka3:
+    image: apache/kafka:latest
+    container_name: kafka3
+    hostname: kafka3
+    restart: unless-stopped
+    ports:
+      - "9092:9092"
+      - "9093:9093"
+    environment:
+      KAFKA_NODE_ID: 3
+      CLUSTER_ID: "NP5lMmfARWy9r-yt8KT3Dg"
+      KAFKA_PROCESS_ROLES: broker,controller
+
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: "CONTROLLER:PLAINTEXT,INTERNAL:PLAINTEXT,EXTERNAL:PLAINTEXT"
+      KAFKA_LISTENERS: "EXTERNAL://0.0.0.0:9092,CONTROLLER://0.0.0.0:9093,INTERNAL://0.0.0.0:29092"
+      KAFKA_ADVERTISED_LISTENERS: "EXTERNAL://192.168.1.53:9092,INTERNAL://192.168.1.53:29092"
+      KAFKA_INTER_BROKER_LISTENER_NAME: EXTERNAL
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+
+      KAFKA_CONTROLLER_QUORUM_VOTERS: "1@192.168.1.51:9093,2@192.168.1.52:9093,3@192.168.1.53:9093,4@192.168.1.54:9093"
+
+      KAFKA_DEFAULT_REPLICATION_FACTOR: 3
+      KAFKA_MIN_INSYNC_REPLICAS: 2
+      KAFKA_NUM_PARTITIONS: 3
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 3
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 3
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 2
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+    volumes:
+      - kafka3-data:/var/lib/kafka/data
+    networks:
+      - kafka-net
+    extra_hosts:
+      - "kafka1:192.168.1.51"
+      - "kafka2:192.168.1.52"
+      - "kafka4:192.168.1.54"
+      - "spark-master:192.168.1.51"
+      - "spark-worker:192.168.1.52"
+      - "spark-worker-3:192.168.1.54"
+
+  # ----------------------------------------------------------
+  # SPARK WORKER 2
+  # Se conecta al Master en Máquina 1 (192.168.1.51:7077)
+  # Los JARs de hadoop-aws se montan desde ../jars/ en
+  # /opt/spark/extra-jars/ para que el Executor lea de MinIO.
+  # ----------------------------------------------------------
+  spark-worker-2:
+    image: apache/spark-py:latest
+    container_name: spark-worker-2
+    hostname: spark-worker-2
+    user: root
+    restart: unless-stopped
+    ports:
+      - "8082:8082"
+      - "7079:7079"
+    environment:
+      - SPARK_PUBLIC_DNS=192.168.1.53
+      - SPARK_EXTRA_CLASSPATH=/opt/spark/extra-jars/hadoop-aws-3.3.4.jar:/opt/spark/extra-jars/aws-java-sdk-bundle-1.12.262.jar
+    command: "/opt/spark/bin/spark-class org.apache.spark.deploy.worker.Worker --host spark-worker-2 --port 7079 --webui-port 8082 --memory 2g --cores 2 spark://spark-master:7077"
+    volumes:
+      - ../jars:/opt/spark/extra-jars
+    networks:
+      - kafka-net
+    extra_hosts:
+      - "spark-master:192.168.1.51"
+      - "kafka1:192.168.1.51"
+      - "kafka2:192.168.1.52"
+      - "kafka4:192.168.1.54"
+      - "spark-worker:192.168.1.52"
+      - "spark-worker-3:192.168.1.54"

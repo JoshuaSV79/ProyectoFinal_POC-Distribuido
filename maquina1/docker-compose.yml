@@ -1,0 +1,166 @@
+# ============================================================
+#  MÁQUINA 1 — IP: 192.168.1.51
+#  Imágenes verificadas junio 2026:
+#    Kafka  → apache/kafka:latest   (imagen oficial Apache)
+#    Spark  → apache/spark-py:latest (incluye PySpark)
+#    MinIO  → minio/minio:latest
+# ============================================================
+name: poc-distribuido-m1
+
+networks:
+  kafka-net:
+    driver: bridge
+
+volumes:
+  kafka1-data:
+  minio-data:
+
+services:
+
+  # ----------------------------------------------------------
+  # KAFKA NODE 1  (broker + controller, modo KRaft)
+  # ----------------------------------------------------------
+  kafka1:
+    image: apache/kafka:latest
+    container_name: kafka1
+    hostname: kafka1
+    restart: unless-stopped
+    ports:
+      - "9092:9092"
+      - "9093:9093"
+    environment:
+      KAFKA_NODE_ID: 1
+      CLUSTER_ID: "NP5lMmfARWy9r-yt8KT3Dg"
+      KAFKA_PROCESS_ROLES: broker,controller
+
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: "CONTROLLER:PLAINTEXT,INTERNAL:PLAINTEXT,EXTERNAL:PLAINTEXT"
+      KAFKA_LISTENERS: "EXTERNAL://0.0.0.0:9092,CONTROLLER://0.0.0.0:9093,INTERNAL://0.0.0.0:29092"
+      KAFKA_ADVERTISED_LISTENERS: "EXTERNAL://192.168.1.51:9092,INTERNAL://192.168.1.51:29092"
+      KAFKA_INTER_BROKER_LISTENER_NAME: EXTERNAL
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+
+      # Quorum con ambos nodos
+      KAFKA_CONTROLLER_QUORUM_VOTERS: "1@192.168.1.51:9093,2@192.168.1.52:9093,3@192.168.1.53:9093,4@192.168.1.54:9093"
+
+      KAFKA_DEFAULT_REPLICATION_FACTOR: 3
+      KAFKA_MIN_INSYNC_REPLICAS: 2
+      KAFKA_NUM_PARTITIONS: 3
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 3
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 3
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 2
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+    volumes:
+      - kafka1-data:/var/lib/kafka/data
+    networks:
+      - kafka-net
+    extra_hosts:
+      - "kafka2:192.168.1.52"
+      - "kafka3:192.168.1.53"
+      - "kafka4:192.168.1.54"
+      - "spark-worker:192.168.1.52"
+      - "spark-worker-2:192.168.1.53"
+      - "spark-worker-3:192.168.1.54"
+
+  # ----------------------------------------------------------
+  # MINIO — Almacenamiento S3 compatible (solo en Máquina 1)
+  # Acceso desde cualquier máquina: http://192.168.1.51:9000
+  # Consola web: http://192.168.1.51:9001
+  # ----------------------------------------------------------
+  minio:
+    image: minio/minio:latest
+    container_name: minio
+    hostname: minio
+    restart: unless-stopped
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    environment:
+      MINIO_ROOT_USER: minioadmin
+      MINIO_ROOT_PASSWORD: minioadmin123
+    command: server /data --console-address ":9001"
+    volumes:
+      - minio-data:/data
+    networks:
+      - kafka-net
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  # ----------------------------------------------------------
+  # MINIO-INIT — Crea el bucket la primera vez
+  # ----------------------------------------------------------
+  minio-init:
+    image: minio/mc:latest
+    container_name: minio-init
+    depends_on:
+      minio:
+        condition: service_healthy
+    entrypoint: >
+      /bin/sh -c "
+        mc alias set local http://minio:9000 minioadmin minioadmin123 &&
+        mc mb --ignore-existing local/datos-distribuidos &&
+        mc anonymous set public local/datos-distribuidos &&
+        echo '✅ Bucket datos-distribuidos listo'
+      "
+    networks:
+      - kafka-net
+
+  # ----------------------------------------------------------
+  # SPARK MASTER — UI: http://192.168.1.51:8080
+  # Los JARs de hadoop-aws se montan desde ../jars/ en
+  # /opt/spark/extra-jars/ y se cargan vía SPARK_EXTRA_CLASSPATH.
+  # El job de PySpark se monta desde ../spark-jobs/.
+  # ----------------------------------------------------------
+  spark-master:
+    image: apache/spark-py:latest
+    container_name: spark-master
+    hostname: spark-master
+    restart: unless-stopped
+    user: root
+    ports:
+      - "7077:7077"
+      - "8080:8080"
+      - "4040:4040" #sparkUI
+      - "4041:4041" #Driver RPC
+      - "4042:4042" #blockManager
+    environment:
+      SPARK_PUBLIC_DNS: "192.168.1.51"
+      # Hace que Spark cargue estos JARs automáticamente en el Driver
+      SPARK_EXTRA_CLASSPATH: "/opt/spark/extra-jars/hadoop-aws-3.3.4.jar:/opt/spark/extra-jars/aws-java-sdk-bundle-1.12.262.jar"
+    # Escucha en 0.0.0.0 internamente, pero anuncia la IP pública por DNS
+    command: >
+      /opt/spark/bin/spark-class org.apache.spark.deploy.master.Master
+      --host spark-master
+      --port 7077
+      --webui-port 8080
+    volumes:
+      - ../jars:/opt/spark/extra-jars        # JARs hadoop-aws + aws-sdk
+      - ../spark-jobs:/opt/spark-jobs        # Script PySpark
+    networks:
+      - kafka-net
+    extra_hosts:
+      - "spark-worker:192.168.1.52"
+      - "spark-worker-2:192.168.1.53"
+      - "spark-worker-3:192.168.1.54"
+
+  # ----------------------------------------------------------
+  # PRODUCTOR Node.js — En espera manual
+  # ----------------------------------------------------------
+  producer:
+    build:
+      context: ../scripts
+      dockerfile: Dockerfile.producer
+    container_name: producer
+    restart: "no"
+    profiles:
+      - manual
+    depends_on:
+      - kafka1
+    environment:
+      KAFKA_BROKER: "192.168.1.51:9092,192.168.1.52:9092,192.168.1.53:9092,192.168.1.54:9092"
+      MINIO_ENDPOINT: "http://192.168.1.51:9000"
+    networks:
+      - kafka-net
+   

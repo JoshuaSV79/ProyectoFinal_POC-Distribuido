@@ -1,0 +1,116 @@
+# ============================================================
+#  MÁQUINA 2 — IP: 192.168.1.52
+#  Imágenes verificadas junio 2026:
+#    Kafka  → apache/kafka:latest
+#    Spark  → apache/spark-py:latest
+# ============================================================
+name: poc-distribuido-m2
+
+networks:
+  kafka-net:
+    driver: bridge
+
+volumes:
+  kafka2-data:
+
+services:
+
+  # ----------------------------------------------------------
+  # KAFKA NODE 2  (broker + controller, modo KRaft)
+  # ----------------------------------------------------------
+  kafka2:
+    image: apache/kafka:latest
+    container_name: kafka2
+    hostname: kafka2
+    restart: unless-stopped
+    ports:
+      - "9092:9092"
+      - "9093:9093"
+    environment:
+      KAFKA_NODE_ID: 2
+      CLUSTER_ID: "NP5lMmfARWy9r-yt8KT3Dg"       # ← MISMO que Máquina 1
+      KAFKA_PROCESS_ROLES: broker,controller
+
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: "CONTROLLER:PLAINTEXT,INTERNAL:PLAINTEXT,EXTERNAL:PLAINTEXT"
+      KAFKA_LISTENERS: "EXTERNAL://0.0.0.0:9092,CONTROLLER://0.0.0.0:9093,INTERNAL://0.0.0.0:29092"
+      KAFKA_ADVERTISED_LISTENERS: "EXTERNAL://192.168.1.52:9092,INTERNAL://192.168.1.52:29092"
+      KAFKA_INTER_BROKER_LISTENER_NAME: EXTERNAL
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+
+      KAFKA_CONTROLLER_QUORUM_VOTERS: "1@192.168.1.51:9093,2@192.168.1.52:9093,3@192.168.1.53:9093,4@192.168.1.54:9093"
+
+      KAFKA_DEFAULT_REPLICATION_FACTOR: 3
+      KAFKA_MIN_INSYNC_REPLICAS: 2
+      KAFKA_NUM_PARTITIONS: 3
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 3
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 3
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 2
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+    volumes:
+      - kafka2-data:/var/lib/kafka/data
+    networks:
+      - kafka-net
+    extra_hosts:
+      - "kafka1:192.168.1.51"
+      - "kafka3:192.168.1.53"
+      - "kafka4:192.168.1.54"
+      - "spark-worker-2:192.168.1.53"
+      - "spark-worker-3:192.168.1.54"
+
+  # ----------------------------------------------------------
+  # SPARK WORKER
+  # ⚠️  SPARK_PUBLIC_DNS resuelve el error
+  #     "initial job has no accepted any resources"
+  # Los JARs de hadoop-aws se montan desde ../jars/ en
+  # /opt/spark/extra-jars/ y se cargan vía SPARK_EXTRA_CLASSPATH.
+  # CRÍTICO: el Worker también necesita estos JARs porque es donde
+  # corre el Executor que lee de MinIO (S3A).
+  # ----------------------------------------------------------
+  spark-worker:
+    image: apache/spark-py:latest
+    container_name: spark-worker
+    hostname: spark-worker
+    user: root
+    restart: unless-stopped
+    ports:
+      - "8081:8081"
+      - "7078:7078"
+    environment:
+      - SPARK_PUBLIC_DNS=192.168.1.52
+      # Hace que Spark cargue estos JARs automáticamente en el Executor
+      - SPARK_EXTRA_CLASSPATH=/opt/spark/extra-jars/hadoop-aws-3.3.4.jar:/opt/spark/extra-jars/aws-java-sdk-bundle-1.12.262.jar
+    command: "/opt/spark/bin/spark-class org.apache.spark.deploy.worker.Worker --host spark-worker --port 7078 --webui-port 8081 --memory 2g --cores 2 spark://spark-master:7077"
+    volumes:
+      - ../jars:/opt/spark/extra-jars        # JARs hadoop-aws + aws-sdk
+    networks:
+      - kafka-net
+    extra_hosts:
+      - "spark-master:192.168.1.51"
+      - "kafka1:192.168.1.51"
+      - "kafka3:192.168.1.53"
+      - "kafka4:192.168.1.54"
+      - "spark-worker-2:192.168.1.53"
+      - "spark-worker-3:192.168.1.54"
+
+  # ----------------------------------------------------------
+  # CONSUMIDOR Node.js — Kafka → MinIO
+  # ----------------------------------------------------------
+  consumer:
+    build:
+      context: ../scripts
+      dockerfile: Dockerfile.consumer
+    container_name: consumer
+    restart: unless-stopped
+    depends_on:
+      - kafka2
+    environment:
+      KAFKA_BROKER: "192.168.1.51:9092,192.168.1.52:9092,192.168.1.53:9092,192.168.1.54:9092"
+      KAFKA_GROUP_ID: "grupo-consumidor-1"
+      MINIO_ENDPOINT: "http://192.168.1.51:9000"
+      MINIO_ACCESS_KEY: "minioadmin"
+      MINIO_SECRET_KEY: "minioadmin123"
+      MINIO_BUCKET: "datos-distribuidos"
+    networks:
+      - kafka-net
+    extra_hosts:
+      - "kafka1:192.168.1.51"
